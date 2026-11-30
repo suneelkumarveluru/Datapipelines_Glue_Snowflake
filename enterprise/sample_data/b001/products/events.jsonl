@@ -1,0 +1,2 @@
+{"event_time":"2026-01-01T08:00:00Z","sequence":"1","operation":"I","record":{"product_id":"P1","product_name":"Notebook","category":"Office","unit_price":"10.00"}}
+{"event_time":"2026-01-01T08:00:00Z","sequence":"1","operation":"I","record":{"product_id":"P2","product_name":"Desk Lamp","category":"Home","unit_price":"20.00"}}

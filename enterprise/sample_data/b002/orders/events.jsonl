@@ -1,0 +1,2 @@
+{"event_time":"2026-01-03T11:00:00Z","sequence":"3","operation":"U","record":{"order_id":"O1","customer_id":"C1","status":"SHIPPED","currency":"USD","ordered_at":"2026-01-02T09:00:00Z"}}
+{"event_time":"2026-01-04T09:00:00Z","sequence":"1","operation":"I","record":{"order_id":"O3","customer_id":"C1","status":"PAID","currency":"USD","ordered_at":"2026-01-04T09:00:00Z"}}

@@ -1,0 +1,2 @@
+{"event_time":"2026-01-02T11:00:00Z","sequence":"2","operation":"U","record":{"order_id":"O1","customer_id":"C1","status":"PAID","currency":"USD","ordered_at":"2026-01-02T09:00:00Z"}}
+{"event_time":"2026-01-05T09:00:00Z","sequence":"2","operation":"D","record":{"order_id":"O2"}}

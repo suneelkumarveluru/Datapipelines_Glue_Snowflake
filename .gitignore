@@ -9,3 +9,5 @@ secret.json
 spark-warehouse/
 metastore_db/
 .pytest_cache/
+build/
+*.pub

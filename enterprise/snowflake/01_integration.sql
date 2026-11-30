@@ -1,0 +1,7 @@
+-- Replace placeholders; execute with a designated integration administrator.
+USE ROLE ACCOUNTADMIN;
+CREATE STORAGE INTEGRATION IF NOT EXISTS RETAIL_SILVER_INT
+  TYPE=EXTERNAL_STAGE STORAGE_PROVIDER='S3' ENABLED=TRUE
+  STORAGE_AWS_ROLE_ARN='<snowflake-read-role-arn>'
+  STORAGE_ALLOWED_LOCATIONS=('s3://<retail-bucket>/silver/');
+DESC INTEGRATION RETAIL_SILVER_INT;

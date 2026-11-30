@@ -1,0 +1,28 @@
+name: Enterprise CDC CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  enterprise-tests:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: enterprise/src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: pip install -r requirements-dev.txt
+      - run: python -m compileall -q enterprise/src enterprise/scripts enterprise/tests
+      - run: python -m unittest discover -s enterprise/tests -v
+      - run: python -c "import yaml; yaml.compose(open('enterprise/infrastructure/retail.yaml'))"
+      - run: python enterprise/scripts/package_artifacts.py --output build/retail_pipeline.zip
+      - run: unzip -t build/retail_pipeline.zip

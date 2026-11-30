@@ -1,0 +1,294 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Enterprise retail CDC lake zones, Glue ETL, Snowflake integration, Step Functions and failure notifications
+Parameters:
+  BucketName: {Type: String, Description: Globally unique retail pipeline bucket}
+  SecretArn: {Type: String, Description: Existing Secrets Manager secret ARN}
+  SnowflakeIamUserArn: {Type: String, Default: ''}
+  SnowflakeExternalId: {Type: String, Default: '', NoEcho: true}
+  ConnectorPackage: {Type: String, Default: 'snowflake-connector-python==3.18.0'}
+  MaxRejectFraction: {Type: String, Default: '0.25'}
+  MaxOrphans: {Type: String, Default: '0'}
+  AutoTrigger: {Type: String, Default: 'false', AllowedValues: ['true','false']}
+  Workers: {Type: Number, Default: 3, MinValue: 2}
+Conditions:
+  AutoTriggerEnabled: !Equals [!Ref AutoTrigger, 'true']
+  IntegrationReady: !And
+    - !Not [!Equals [!Ref SnowflakeIamUserArn, '']]
+    - !Not [!Equals [!Ref SnowflakeExternalId, '']]
+Resources:
+  DataLake:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      VersioningConfiguration: {Status: Enabled}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      NotificationConfiguration:
+        EventBridgeConfiguration: {EventBridgeEnabled: true}
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-silver-attempts
+            Status: Enabled
+            Prefix: silver/
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration: {NoncurrentDays: 7}
+          - Id: expire-quarantine
+            Status: Enabled
+            Prefix: quarantine/
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration: {NoncurrentDays: 7}
+          - Id: abort-incomplete-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+  LakePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataLake
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt DataLake.Arn, !Sub '${DataLake.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+          - Sid: BronzeConditionalWrites
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${DataLake.Arn}/bronze/*'
+            Condition: {StringNotEquals: {'s3:if-none-match': '*'}}
+  GlueRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: glue.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: retail-glue
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetBucketLocation,s3:ListBucket]
+                Resource: !GetAtt DataLake.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: [!Sub '${DataLake.Arn}/bronze/*', !Sub '${DataLake.Arn}/artifacts/*']
+              - Effect: Allow
+                Action: [s3:GetObject,s3:PutObject,s3:DeleteObject,s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub '${DataLake.Arn}/silver/*'
+                  - !Sub '${DataLake.Arn}/quarantine/*'
+                  - !Sub '${DataLake.Arn}/artifacts/tmp/*'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SecretArn
+              - Effect: Allow
+                Action: [logs:CreateLogGroup,logs:CreateLogStream,logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition: {StringEquals: {'cloudwatch:namespace': Glue}}
+  SnowflakeReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - !If
+            - IntegrationReady
+            - Effect: Allow
+              Principal: {AWS: !Ref SnowflakeIamUserArn}
+              Action: sts:AssumeRole
+              Condition: {StringEquals: {'sts:ExternalId': !Ref SnowflakeExternalId}}
+            - Effect: Deny
+              Principal: '*'
+              Action: sts:AssumeRole
+      Policies:
+        - PolicyName: silver-read-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !GetAtt DataLake.Arn
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataLake.Arn
+                Condition: {StringLike: {'s3:prefix': ['silver','silver/*']}}
+              - Effect: Allow
+                Action: [s3:GetObject,s3:GetObjectVersion]
+                Resource: !Sub '${DataLake.Arn}/silver/*'
+  RetailJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-cdc'
+      Role: !GetAtt GlueRole.Arn
+      GlueVersion: '5.0'
+      WorkerType: G.1X
+      NumberOfWorkers: !Ref Workers
+      Timeout: 45
+      MaxRetries: 0
+      ExecutionProperty: {MaxConcurrentRuns: 1}
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub 's3://${DataLake}/artifacts/retail_cdc_job.py'
+      DefaultArguments:
+        '--job-language': python
+        '--job-bookmark-option': job-bookmark-disable
+        '--TempDir': !Sub 's3://${DataLake}/artifacts/tmp/'
+        '--extra-py-files': !Sub 's3://${DataLake}/artifacts/retail_pipeline.zip'
+        '--additional-python-modules': !Ref ConnectorPackage
+        '--enable-metrics': 'true'
+        '--BUCKET': !Ref DataLake
+        '--SECRET_ARN': !Ref SecretArn
+        '--MAX_REJECT_FRACTION': !Ref MaxRejectFraction
+        '--MAX_ORPHANS': !Ref MaxOrphans
+  FailureTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Retail CDC failures
+      KmsMasterKeyId: alias/aws/sns
+  OrchestratorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: states.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: workflow
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [glue:StartJobRun,glue:GetJobRun,glue:GetJobRuns,glue:BatchStopJobRun]
+                Resource: !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:job/${RetailJob}'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref FailureTopic
+              - Effect: Allow
+                Action: [kms:GenerateDataKey,kms:Decrypt]
+                Resource: '*'
+                Condition: {StringEquals: {'kms:ViaService': !Sub 'sns.${AWS::Region}.${AWS::URLSuffix}'}}
+  RetailWorkflow:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt OrchestratorRole.Arn
+      Definition:
+        StartAt: ValidateBatch
+        States:
+          ValidateBatch:
+            Type: Choice
+            Choices:
+              - And:
+                  - {Variable: $.batch_id, IsPresent: true}
+                  - {Variable: $.batch_id, IsString: true}
+                Next: RunCDC
+              - And:
+                  - {Variable: $.detail.object.key, IsPresent: true}
+                  - {Variable: $.detail.object.key, IsString: true}
+                Next: ParseManifestEvent
+            Default: InvalidBatch
+          ParseManifestEvent:
+            Type: Pass
+            Parameters:
+              'batch_id.$': States.ArrayGetItem(States.StringSplit(States.ArrayGetItem(States.StringSplit($.detail.object.key,'/'),1),'='),1)
+            Next: RunCDC
+          InvalidBatch:
+            Type: Fail
+            Error: InvalidBatch
+            Cause: batch_id is required
+          RunCDC:
+            Type: Task
+            Resource: !Sub 'arn:${AWS::Partition}:states:::glue:startJobRun.sync'
+            Parameters:
+              JobName: !Ref RetailJob
+              Arguments: {'--BATCH_ID.$': $.batch_id}
+            TimeoutSeconds: 3000
+            ResultPath: $.glue
+            Retry:
+              - ErrorEquals: [Glue.ConcurrentRunsExceededException]
+                IntervalSeconds: 60
+                MaxAttempts: 8
+                BackoffRate: 1.2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.failure
+                Next: NotifyFailure
+            End: true
+          NotifyFailure:
+            Type: Task
+            Resource: !Sub 'arn:${AWS::Partition}:states:::sns:publish'
+            Parameters:
+              TopicArn: !Ref FailureTopic
+              Subject: Retail CDC pipeline failed
+              'Message.$': States.Format('Retail batch {} failed; inspect Step Functions execution {}', $.batch_id, $$.Execution.Id)
+            ResultPath: $.notification
+            Next: BatchFailed
+          BatchFailed:
+            Type: Fail
+            Error: RetailCDCFailed
+            Cause: Inspect Glue and Step Functions logs; batch may be replayed
+  EventRole:
+    Type: AWS::IAM::Role
+    Condition: AutoTriggerEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: start-retail-workflow
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref RetailWorkflow
+  ManifestRule:
+    Type: AWS::Events::Rule
+    Condition: AutoTriggerEnabled
+    Properties:
+      Description: Start the CDC workflow when a batch commit manifest appears
+      State: ENABLED
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name: [!Ref DataLake]
+          object:
+            key: [{wildcard: 'bronze/batch_id=*/manifest.json'}]
+      Targets:
+        - Id: retail-workflow
+          Arn: !Ref RetailWorkflow
+          RoleArn: !GetAtt EventRole.Arn
+Outputs:
+  Bucket: {Value: !Ref DataLake}
+  SnowflakeRoleArn: {Value: !GetAtt SnowflakeReadRole.Arn}
+  GlueJob: {Value: !Ref RetailJob}
+  WorkflowArn: {Value: !Ref RetailWorkflow}
+  FailureTopicArn: {Value: !Ref FailureTopic}

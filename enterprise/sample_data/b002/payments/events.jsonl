@@ -1,0 +1,1 @@
+{"event_time":"2026-01-04T09:05:00Z","sequence":"1","operation":"I","record":{"payment_id":"PAY3","order_id":"O3","status":"SETTLED","amount":"50.00","currency":"USD","method":"BANK"}}

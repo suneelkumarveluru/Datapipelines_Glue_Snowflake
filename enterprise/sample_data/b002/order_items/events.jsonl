@@ -1,0 +1,4 @@
+{"event_time":"2026-01-04T09:00:00Z","sequence":"1","operation":"I","record":{"order_id":"O3","line_id":"1","product_id":"P2","quantity":"2","unit_price":"20.00","discount":"0.00"}}
+{"event_time":"2026-01-04T09:00:00Z","sequence":"1","operation":"I","record":{"order_id":"O3","line_id":"1","product_id":"P2","quantity":"2","unit_price":"20.00","discount":"0.00"}}
+{"event_time":"2026-01-04T09:00:00Z","sequence":"1","operation":"I","record":{"order_id":"O3","line_id":"2","product_id":"P1","quantity":"1","unit_price":"10.00","discount":"0.00"}}
+{"event_time":"2026-01-04T09:00:00Z","sequence":"1","operation":"I","record":{"order_id":"O3","line_id":"3","product_id":"P1","quantity":"0","unit_price":"10.00","discount":"0.00"}}

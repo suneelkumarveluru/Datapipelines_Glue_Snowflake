@@ -1,5 +1,10 @@
 # AWS Glue → Snowflake: Incremental Orders Pipeline
 
+> **Advanced implementation:** [Enterprise Retail CDC Lakehouse](enterprise/README.md) implements five
+> CDC domains, immutable manifests, SCD Type 2 customer history, full event ledger, transactional
+> referential integrity, Gold dimensional facts and analytics marts, and optional event-driven orchestration.
+> Start there for the complex, multi-domain end-to-end example; this README documents the simpler baseline.
+
 An end-to-end reference implementation for a batch data engineering workload using AWS Glue 5.0,
 PySpark, Amazon S3, AWS Step Functions, Secrets Manager, and Snowflake. It includes deployment
 infrastructure, transformation code, Snowflake DDL, sample data, quality checks, CI, and a runbook.

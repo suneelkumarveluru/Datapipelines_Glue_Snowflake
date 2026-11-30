@@ -1,0 +1,2 @@
+{"event_time":"2026-01-01T08:00:00Z","sequence":"1","operation":"I","record":{"customer_id":"C1","segment":"CONSUMER","country":"US","email":"c1@example.test"}}
+{"event_time":"2026-01-01T08:00:00Z","sequence":"1","operation":"I","record":{"customer_id":"C2","segment":"CONSUMER","country":"CA","email":"c2@example.test"}}

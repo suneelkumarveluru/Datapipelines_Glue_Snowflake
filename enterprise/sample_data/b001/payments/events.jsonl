@@ -1,0 +1,2 @@
+{"event_time":"2026-01-02T09:05:00Z","sequence":"1","operation":"I","record":{"payment_id":"PAY1","order_id":"O1","status":"SETTLED","amount":"39.00","currency":"USD","method":"CARD"}}
+{"event_time":"2026-01-02T10:05:00Z","sequence":"1","operation":"I","record":{"payment_id":"PAY2","order_id":"O2","status":"SETTLED","amount":"20.00","currency":"USD","method":"WALLET"}}
