@@ -1,0 +1,5 @@
+{"order_id":"O-100","customer_id":"C-10","amount":"12.50","currency":"USD","status":"PLACED","updated_at":"2026-01-01T10:00:00Z"}
+{"order_id":"O-100","customer_id":"C-10","amount":"12.50","currency":"USD","status":"PAID","updated_at":"2026-01-01T11:00:00Z"}
+{"order_id":"O-101","customer_id":"C-11","amount":"29.99","currency":"USD","status":"PAID","updated_at":"2026-01-01T09:00:00Z"}
+{"order_id":"O-102","customer_id":"C-12","amount":"8.25","currency":"USD","status":"PLACED","updated_at":"2026-01-01T12:00:00Z"}
+{"order_id":"O-103","customer_id":"C-13","amount":"-7","currency":"USD","status":"PAID","updated_at":"2026-01-01T13:00:00Z"}

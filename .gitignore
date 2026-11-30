@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.pem
+*.p8
+*.key
+secret.json
+spark-warehouse/
+metastore_db/
+.pytest_cache/

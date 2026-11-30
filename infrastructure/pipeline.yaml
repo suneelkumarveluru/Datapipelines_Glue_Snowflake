@@ -1,0 +1,224 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Glue 5.0 orders ETL, S3 zones, Snowflake read role and Step Functions orchestration
+Parameters:
+  BucketName:
+    Type: String
+    Description: Globally unique pipeline bucket name
+  SnowflakeSecretArn:
+    Type: String
+    Description: ARN of the existing Secrets Manager connection secret (AWS-managed key)
+  SnowflakeIamUserArn:
+    Type: String
+    Default: ''
+    Description: From DESC INTEGRATION; leave empty for first deployment
+  SnowflakeExternalId:
+    Type: String
+    Default: ''
+    NoEcho: true
+  ConnectorPackage:
+    Type: String
+    Default: snowflake-connector-python==3.18.0
+    Description: Pinned Python connector, or a Glue-compatible frozen wheels S3 URI
+  RejectFraction:
+    Type: String
+    Default: '0.25'
+  Workers:
+    Type: Number
+    Default: 2
+    MinValue: 2
+Conditions:
+  SnowflakeTrustReady: !And
+    - !Not [!Equals [!Ref SnowflakeIamUserArn, '']]
+    - !Not [!Equals [!Ref SnowflakeExternalId, '']]
+Resources:
+  PipelineBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      VersioningConfiguration: {Status: Enabled}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-curated-attempts
+            Status: Enabled
+            Prefix: curated/orders/
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration: {NoncurrentDays: 7}
+          - Id: expire-quarantine
+            Status: Enabled
+            Prefix: quarantine/orders/
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration: {NoncurrentDays: 7}
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PipelineBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt PipelineBucket.Arn
+              - !Sub '${PipelineBucket.Arn}/*'
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  GlueRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: glue.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: pipeline-storage-and-secret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket]
+                Resource: !GetAtt PipelineBucket.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${PipelineBucket.Arn}/raw/orders/*'
+                  - !Sub '${PipelineBucket.Arn}/artifacts/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub '${PipelineBucket.Arn}/curated/orders/*'
+                  - !Sub '${PipelineBucket.Arn}/quarantine/orders/*'
+                  - !Sub '${PipelineBucket.Arn}/artifacts/tmp/*'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SnowflakeSecretArn
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition: {StringEquals: {'cloudwatch:namespace': Glue}}
+  SnowflakeReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - !If
+            - SnowflakeTrustReady
+            - Effect: Allow
+              Principal: {AWS: !Ref SnowflakeIamUserArn}
+              Action: sts:AssumeRole
+              Condition: {StringEquals: {'sts:ExternalId': !Ref SnowflakeExternalId}}
+            - Effect: Deny
+              Principal: '*'
+              Action: sts:AssumeRole
+      Policies:
+        - PolicyName: curated-read-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !GetAtt PipelineBucket.Arn
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt PipelineBucket.Arn
+                Condition: {StringLike: {'s3:prefix': ['curated/orders', 'curated/orders/*']}}
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub '${PipelineBucket.Arn}/curated/orders/*'
+  OrdersJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-orders'
+      Role: !GetAtt GlueRole.Arn
+      GlueVersion: '5.0'
+      WorkerType: G.1X
+      NumberOfWorkers: !Ref Workers
+      ExecutionProperty: {MaxConcurrentRuns: 1}
+      MaxRetries: 0
+      Timeout: 30
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub 's3://${PipelineBucket}/artifacts/glue_orders_job.py'
+      DefaultArguments:
+        '--job-language': python
+        '--job-bookmark-option': job-bookmark-disable
+        '--TempDir': !Sub 's3://${PipelineBucket}/artifacts/tmp/'
+        '--additional-python-modules': !Ref ConnectorPackage
+        '--enable-metrics': 'true'
+        '--BUCKET': !Ref PipelineBucket
+        '--SECRET_ARN': !Ref SnowflakeSecretArn
+        '--MAX_REJECT_FRACTION': !Ref RejectFraction
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: states.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-orders-job
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [glue:StartJobRun, glue:GetJobRun, glue:GetJobRuns, glue:BatchStopJobRun]
+                Resource: !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:job/${OrdersJob}'
+  OrdersStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      RoleArn: !GetAtt StateMachineRole.Arn
+      StateMachineType: STANDARD
+      Definition:
+        StartAt: ValidateInput
+        States:
+          ValidateInput:
+            Type: Choice
+            Choices:
+              - And:
+                  - Variable: $.batch_date
+                    IsPresent: true
+                  - Variable: $.batch_date
+                    IsString: true
+                Next: RunGlue
+            Default: InvalidInput
+          InvalidInput:
+            Type: Fail
+            Error: InvalidBatchDate
+            Cause: Supply batch_date as YYYY-MM-DD
+          RunGlue:
+            Type: Task
+            Resource: !Sub 'arn:${AWS::Partition}:states:::glue:startJobRun.sync'
+            Parameters:
+              JobName: !Ref OrdersJob
+              Arguments:
+                '--BATCH_DATE.$': $.batch_date
+            TimeoutSeconds: 2400
+            End: true
+Outputs:
+  Bucket: {Value: !Ref PipelineBucket}
+  SnowflakeRoleArn: {Value: !GetAtt SnowflakeReadRole.Arn}
+  GlueJobName: {Value: !Ref OrdersJob}
+  StateMachineArn: {Value: !Ref OrdersStateMachine}
